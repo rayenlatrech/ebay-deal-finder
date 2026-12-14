@@ -144,9 +144,13 @@ def slim_deal(deal: dict) -> dict:
     }
 
 
-def digest_due(state: dict[str, Any], now: datetime, hours_utc: list[int]) -> bool:
-    """True once a digest time has passed since the last digest went out."""
-    last = _parse(state.get("last_digest_at"))
+def digest_due(state: dict[str, Any], now: datetime, hours_utc: list[int], key: str = "last_digest_at") -> bool:
+    """True once a digest time has passed since the last digest went out.
+
+    Args:
+        key: Where the state keeps that digest's last send time.
+    """
+    last = _parse(state.get(key))
     if last is None or not hours_utc:
         return False
     slots = []

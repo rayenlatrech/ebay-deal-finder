@@ -86,6 +86,15 @@ scanning:
     - '^galaxy_tab_s[1-8](?:_|$)'      # Tab S8 and older
     - '^galaxy_tab_a'                  # budget A-series tablets resell poorly
     - '^xiaomi_pad_[1-5](?:_|$)'       # Pad 5 and older
+    # iPads and MacBooks: only models released from 2024 on. A key that doesn't
+    # name its chip or generation can't be dated, so it's left out too.
+    - '^ipad_pro(?!_m[45](?:_|$))'                       # Pro: M4 (2024), M5 (2025)
+    - '^ipad_air(?!_m[234](?:_|$))'                      # Air: M2 (2024), M3 (2025), M4 (2026)
+    - '^ipad_mini(?!_gen(?:7|8)(?:_|$))'                 # mini: A17 Pro (2024) and newer
+    - '^ipad(?!_(?:pro|air|mini)(?:_|$))(?!_gen(?:1[1-9])(?:_|$))'   # iPad: 11th gen (A16, 2025) and newer
+    - '^macbook_air(?!_m[345](?:_|$))'                   # Air: M3 (2024), M4 (2025), M5 (2026)
+    - '^macbook_pro(?!_m[45](?:_|$))'                    # Pro: M4 (late 2024), M5 (2025-26)
+    - '^macbook(?!_(?:air|pro|neo)(?:_|$))'              # a MacBook of unknown line (Neo: 2026)
 
   # Title patterns that make a unit a bad buy in Italy regardless of price:
   # carrier-locked handsets, iCloud-locked devices, and non-EU market stock
@@ -136,6 +145,10 @@ telegram:
   # Hot deals and auctions alert straight away; other good deals wait for one of
   # these (UTC, so 08:00, 13:00 and 19:00 in Italy in winter). Empty = every scan.
   digest_hours_utc: [7, 12, 18]
+  # Fixed-price deals that don't deliver to Italy, hot ones included, wait for
+  # one list a day instead (18 UTC = 19:00 in Italy in winter). Auctions still
+  # alert at once: they end within hours. Empty = treat them like any other deal.
+  no_delivery_digest_hours_utc: [18]
   send_scan_report: true
   report_every_hours: 24
 

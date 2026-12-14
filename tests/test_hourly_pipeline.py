@@ -436,21 +436,67 @@ def test_many_lost_searches_raise_an_alarm(world, monkeypatch):
     assert "refused 10 searches" in errors[0]
 
 
-def test_listing_without_delivery_to_italy_still_alerts_at_its_own_price(world):
+def _waiting_no_delivery():
+    return src.scan_state.load_state().get("no_delivery_digest", {})
+
+
+def _force_no_delivery_time():
+    state = src.scan_state.load_state()
+    state["last_no_delivery_digest_at"] = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    src.scan_state.save_state(state)
+
+
+def test_hot_deal_without_delivery_waits_for_the_daily_list_at_its_own_price(world):
     world.listings = [_listing("de", shipping_cost=6.0)]
     world.delivery["de"] = {"ships_to_buyer": False, "shipping_to_buyer": None}
-    seen = []
-    original = src.telegram_notifier.TelegramNotifier.send_hot_deal_alert
-    src.telegram_notifier.TelegramNotifier.send_hot_deal_alert = (
-        lambda self, listing, analysis, scores: seen.append((listing, scores)) or original(self, listing, analysis, scores))
+    run_pipeline()
+    assert world.sent == [] and "de" not in world.alerted
+    waiting = _waiting_no_delivery()["de"]
+    assert waiting["scores"]["ships_to_italy"] is False
+    assert waiting["listing"]["total_price"] == 306.0   # its own delivery, nothing made up
+    assert waiting["scores"]["deal_score"] >= 80         # a hot deal, still waiting
+
+
+def test_daily_list_goes_out_once_with_its_own_title(world):
+    titles = []
+    original = src.telegram_notifier.TelegramNotifier.send_deal_summary
+
+    def capture(self, deals, **summary):
+        titles.append(summary.get("title"))
+        return original(self, deals)
+
+    src.telegram_notifier.TelegramNotifier.send_deal_summary = capture
     try:
+        world.listings = [_listing("de"), _listing("de2", price=450.0)]
+        for item in ("de", "de2"):
+            world.delivery[item] = {"ships_to_buyer": False, "shipping_to_buyer": None}
         run_pipeline()
+        _force_no_delivery_time()
+        run_pipeline()
+        assert sorted(world.sent) == ["de", "de2"] and {"de", "de2"} <= world.alerted
+        assert "deliver to Italy" in titles[-1]
+        assert _waiting_no_delivery() == {}
+
+        _force_no_delivery_time()
+        run_pipeline()
+        assert sorted(world.sent) == ["de", "de2"]
     finally:
-        src.telegram_notifier.TelegramNotifier.send_hot_deal_alert = original
-    assert world.sent == ["de"]
-    listing, scores = seen[0]
-    assert scores["ships_to_italy"] is False
-    assert listing["shipping_cost"] == 6.0        # no made-up forwarding cost
+        src.telegram_notifier.TelegramNotifier.send_deal_summary = original
+
+
+def test_auction_without_delivery_still_alerts_at_once(world):
+    soon = (datetime.now(timezone.utc) + timedelta(minutes=90)).isoformat()
+    world.auctions = [_listing("auc", price=300.0, is_auction=True, auction_end=soon)]
+    world.delivery["auc"] = {"ships_to_buyer": False, "shipping_to_buyer": None}
+    run_pipeline()
+    assert world.sent == ["auc"] and _waiting_no_delivery() == {}
+
+
+def test_deliverable_deals_are_unaffected_by_the_daily_list(world):
+    world.listings = [_listing("it")]
+    world.delivery["it"] = {"ships_to_buyer": True, "shipping_to_buyer": 0.0}
+    run_pipeline()
+    assert world.sent == ["it"] and _waiting_no_delivery() == {}
 
 
 def test_delivered_price_replaces_the_local_one_and_can_end_a_deal(world):

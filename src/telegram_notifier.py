@@ -24,6 +24,7 @@ MAX_DIGEST_ROWS = 15
 # Telegram limits a button's callback data to 64 bytes.
 MAX_CALLBACK_BYTES = 64
 FEEDBACK_BUTTONS = (("up", "👍"), ("down", "👎"), ("bought", "🛒"))
+NO_DELIVERY_HINT = "Ask the seller, or use a friend or a forwarding service."
 
 
 class TelegramNotifier:
@@ -223,7 +224,7 @@ class TelegramNotifier:
 
     # ── Delivery ─────────────────────────────────────────────────────
 
-    NO_DELIVERY_HINT = "Ask the seller, or use a friend or a forwarding service."
+    NO_DELIVERY_HINT = NO_DELIVERY_HINT
 
     def _delivery_lines(self, listing: dict[str, Any], scores: dict[str, Any]) -> list[str]:
         """Whether this reaches Italy, and what's in the price either way."""
@@ -526,7 +527,10 @@ class TelegramNotifier:
             line += f"  <i>(+{dupes} similar)</i>"
         return line
 
-    def send_deal_summary(self, deals: list[dict[str, Any]]) -> bool:
+    def send_deal_summary(
+        self, deals: list[dict[str, Any]], title: str = "📊 <b>eBay Deal Summary</b>",
+        note: str = "", max_rows: int = MAX_DIGEST_ROWS,
+    ) -> bool:
         """Send a good-deals summary, split by seller trust.
 
         Deals from established, well-rated sellers are listed first in their own
@@ -538,8 +542,8 @@ class TelegramNotifier:
 
         total = len(deals)
         deals = self.collapse_duplicates(deals)
-        hidden = max(0, len(deals) - MAX_DIGEST_ROWS)
-        deals = deals[:MAX_DIGEST_ROWS]    # already sorted strongest first
+        hidden = max(0, len(deals) - max_rows)
+        deals = deals[:max_rows]    # already sorted strongest first
         trusted = [d for d in deals if d.get("scores", {}).get("seller_trusted")]
         others = [d for d in deals if not d.get("scores", {}).get("seller_trusted")]
 
@@ -549,10 +553,7 @@ class TelegramNotifier:
             headline += f" across {products} product{'s' if products != 1 else ''}"
         if hidden:
             headline += f", best {len(deals)} shown"
-        lines = [
-            "📊 <b>eBay Deal Summary</b>",
-            headline + ":",
-        ]
+        lines = [title] + ([note] if note else []) + [headline + ":"]
 
         counter = 1
         keyboard = []

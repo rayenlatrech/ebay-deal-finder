@@ -141,7 +141,7 @@ def run_pipeline() -> None:
         take_report_if_due,
     )
     from src.sold_tracker import SoldTracker
-    from src.telegram_notifier import TelegramNotifier
+    from src.telegram_notifier import NO_DELIVERY_HINT, TelegramNotifier
 
     # Initialize components
     logger.info("═══ eBay AI Deal Finder — Starting Scan ═══")
@@ -179,6 +179,10 @@ def run_pipeline() -> None:
     # Good deals waiting for the next digest. The first one waits for its time.
     pending_digest = state.get("digest", {})
     digest_hours = settings["telegram"].get("digest_hours_utc") or []
+    # Deals that don't deliver to Italy wait for their own daily list.
+    pending_no_delivery = state.get("no_delivery_digest", {})
+    no_delivery_hours = settings["telegram"].get("no_delivery_digest_hours_utc") or []
+    state.setdefault("last_no_delivery_digest_at", scan_started.isoformat())
     state.setdefault("last_digest_at", scan_started.isoformat())
     use_window_mode = (settings.get("baseline", {}) or {}).get("mode", "legacy") == "window"
     full_scan = not use_window_mode or full_scan_due(
@@ -907,12 +911,28 @@ def run_pipeline() -> None:
                     })
 
                 # A full scan can re-score a deal already waiting for a digest.
-                was_queued = pending_digest.pop(listing["item_id"], None) is not None
+                was_queued = any([pending_digest.pop(listing["item_id"], None) is not None,
+                                  pending_no_delivery.pop(listing["item_id"], None) is not None])
                 alert_sent = True
                 ships = listing.get("ships_to_buyer")
 
                 # ── Step 7: Send Alerts ──────────────────────────────
-                if deal_class == "hot_deal":
+                # Not deliverable to Italy: one list a day, whatever the score.
+                # An auction ends within hours, so it still alerts at once.
+                daily = ships is False and not listing.get("is_auction") and bool(no_delivery_hours)
+                if deal_class in ("hot_deal", "good_deal") and daily:
+                    logger.info(
+                        "🚫 For the daily no-delivery list: %s — €%.0f (%s%% off) — Score: %d",
+                        listing["title"][:40], listing["price"], candidate["discount_pct"], deal_score,
+                    )
+                    deal = {"listing": listing, "analysis": full_analysis, "scores": scores}
+                    pending_no_delivery[listing["item_id"]] = slim_deal(deal)
+                    if not was_queued:
+                        (hot_deals if deal_class == "hot_deal" else good_deals).append(deal)
+                        stats["hot_deals" if deal_class == "hot_deal" else "good_deals"] += 1
+                        stats["no_delivery"] += 1
+
+                elif deal_class == "hot_deal":
                     logger.info(
                         "🔥 HOT DEAL: %s — €%.0f (%s%% off) — Score: %d",
                         listing["title"][:40], listing["price"],
@@ -984,22 +1004,33 @@ def run_pipeline() -> None:
             else:
                 logger.warning("Deal summary failed to send — not marking as alerted")
 
-        if pending_digest and batching and digest_due(state, scan_started, digest_hours):
+        def send_waiting(pending: dict, hours: list[int], key: str, **summary) -> None:
+            """Send a digest whose time has come, leaving out listings that have ended."""
+            if not (pending and batching and digest_due(state, scan_started, hours, key)):
+                return
             # They may have waited for hours, so leave out any that have gone.
             gone = [
-                item_id for item_id, deal in pending_digest.items()
+                item_id for item_id, deal in pending.items()
                 if ebay.item_is_active(item_id, marketplace=deal["listing"].get("marketplace")) is False
             ]
             for item_id in gone:
-                del pending_digest[item_id]
-            if not pending_digest or telegram.send_deal_summary(list(pending_digest.values())):
-                for item_id in pending_digest:
+                del pending[item_id]
+            if not pending or telegram.send_deal_summary(list(pending.values()), **summary):
+                for item_id in pending:
                     db.mark_alerted(item_id)
-                logger.info("Digest sent: %d deal(s), %d already gone", len(pending_digest), len(gone))
-                pending_digest.clear()
-                state["last_digest_at"] = scan_started.isoformat()
+                logger.info("Digest sent (%s): %d deal(s), %d already gone", key, len(pending), len(gone))
+                pending.clear()
+                state[key] = scan_started.isoformat()
             else:
                 logger.warning("Digest failed to send — keeping it for the next scan")
+
+        send_waiting(pending_digest, digest_hours, "last_digest_at")
+        send_waiting(
+            pending_no_delivery, no_delivery_hours, "last_no_delivery_digest_at",
+            title="🚫 <b>Today's deals that don't deliver to Italy</b>",
+            note=NO_DELIVERY_HINT,
+            max_rows=25,
+        )
 
         stats["photo_checks"] = image_analyses_done
         if candidates:
@@ -1078,6 +1109,7 @@ def run_pipeline() -> None:
 
         state["judged"] = judged
         state["digest"] = pending_digest
+        state["no_delivery_digest"] = pending_no_delivery
         save_state(state)
 
         logger.info("═══ Scan Complete ═══")

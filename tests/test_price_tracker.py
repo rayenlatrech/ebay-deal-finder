@@ -316,3 +316,60 @@ def test_epid_guard_inactive_without_clear_majority():
     # No dominant catalog product => guard must not touch the data.
     pairs = [(400, "a"), (410, "b"), (395, "c"), (405, "d")]
     assert sorted(PriceTracker._purge_minority_epids(pairs)) == [395, 400, 405, 410]
+
+
+# ── iPad generations and the 2024+ filter ──────────────────────────────
+
+@pytest.mark.parametrize("title,expected_key", [
+    ("Apple iPad Air 6. Generation 11 Zoll 128GB", "ipad_air_m2_11_128gb"),
+    ("iPad Air 5 64GB WiFi", "ipad_air_m1_64gb"),
+    ("iPad Air 11 M2 128GB", "ipad_air_m2_11_128gb"),
+    ("iPad Air (2025) 13 256GB", "ipad_air_m3_13_256gb"),
+    ("iPad Air 11 128GB", "ipad_air_11_128gb"),            # 11 is the size: generation unknown
+    ("iPad Pro (2024) 11 256GB", "ipad_pro_m4_11_256gb"),
+    ("iPad mini 7 128GB", "ipad_mini_gen7_128gb"),
+    ("iPad mini A17 Pro 128GB", "ipad_mini_gen7_128gb"),
+    ("iPad mini 6. Generazione 64GB", "ipad_mini_gen6_64gb"),
+    ("iPad mini 64GB", "ipad_mini_64gb"),
+    ("iPad A16 128GB", "ipad_gen11_128gb"),
+    ("Apple iPad 10. Generation 64GB", "ipad_gen10_64gb"),
+    ("iPad (2025) 128GB", "ipad_gen11_128gb"),
+    ("Apple MacBook Neo 13\" 2026 A18 Pro/8/512GB", "macbook_neo_13_512gb"),
+    ("iPad 64GB comprato nel 2025", "ipad_64gb"),          # a purchase year isn't the model's
+])
+def test_ipad_generation_keys(tracker, title, expected_key):
+    assert tracker.generate_product_key(title)[0] == expected_key
+
+
+def _excluded(key):
+    import re
+
+    import yaml
+    with open("config/settings.yaml", encoding="utf-8") as f:
+        patterns = yaml.safe_load(f)["scanning"]["excluded_product_patterns"]
+    return any(re.search(p, key, re.IGNORECASE) for p in patterns)
+
+
+@pytest.mark.parametrize("key", [
+    "ipad_pro_m4_11_256gb", "ipad_pro_m5_13_512gb", "ipad_air_m2_11_128gb", "ipad_air_m3_13",
+    "ipad_air_m4_11_256gb", "ipad_mini_gen7_128gb", "ipad_mini_gen8", "ipad_gen11_128gb",
+    "macbook_air_m3_13_256gb", "macbook_air_m4_15_512gb", "macbook_air_m5", "macbook_pro_m4_pro_16",
+    "macbook_pro_m5_14_1tb", "macbook_pro_m5_max_16", "macbook_neo_13_512gb",
+])
+def test_2024_and_later_pass(key):
+    assert not _excluded(key)
+
+
+@pytest.mark.parametrize("key", [
+    "ipad_pro_m2_11_256gb", "ipad_pro_m1_13", "ipad_pro_11_256gb", "ipad_air_m1_64gb", "ipad_air_11_128gb",
+    "ipad_air_a14_64gb", "ipad_mini_gen6_64gb", "ipad_mini_64gb", "ipad_gen10_64gb", "ipad_gen9", "ipad_64gb",
+    "macbook_air_m2_256gb", "macbook_air_m1_13", "macbook_air_256gb", "macbook_pro_m3_pro_14",
+    "macbook_pro_m1_pro_14_512gb", "macbook_pro_16", "macbook_256gb",
+])
+def test_older_or_undated_are_left_out(key):
+    assert _excluded(key)
+
+
+def test_other_products_are_untouched():
+    assert not _excluded("iphone_15_pro_256gb")
+    assert not _excluded("galaxy_tab_s10_256gb")

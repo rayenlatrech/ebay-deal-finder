@@ -50,6 +50,18 @@ CHIP_PATTERN = re.compile(r"\bm([1-5])(?:\s*(pro|max|ultra))?\b", re.IGNORECASE)
 # negative lookahead stops "16 GB" of RAM/storage being read as a 16" screen.
 MAC_SIZE_PATTERN = re.compile(r"\b(13|14|15|16)\b(?!\s*(?:gb|tb))", re.IGNORECASE)
 IPAD_SIZE_13 = re.compile(r"\b(?:12\.9|13)\b(?!\s*(?:gb|tb))", re.IGNORECASE)
+# iPad titles often name a generation or year instead of the chip. These map
+# them onto the key the chip would give, so "iPad Air 6" and "iPad Air M2" share
+# a price bucket and the excluded_product_patterns can tell old from new.
+IPAD_GEN_RE = re.compile(
+    r"\b(\d{1,2})\s*(?:\.|ª|°|th|nd|rd|st|a|e)?\s*(?:gen\w*|génération)", re.IGNORECASE)
+IPAD_AIR_GEN_CHIP = {4: "a14", 5: "m1", 6: "m2", 7: "m3", 8: "m4"}
+IPAD_AIR_YEAR_GEN = {2020: 4, 2022: 5, 2024: 6, 2025: 7, 2026: 8}
+IPAD_PRO_YEAR_CHIP = {2021: "m1", 2022: "m2", 2024: "m4", 2025: "m5"}
+IPAD_MINI_CHIP_GEN = {"a15": 6, "a17": 7, "a20": 8}
+IPAD_MINI_YEAR_GEN = {2019: 5, 2021: 6, 2024: 7}
+IPAD_CHIP_GEN = {"a13": 9, "a14": 10, "a16": 11}
+IPAD_YEAR_GEN = {2021: 9, 2022: 10, 2025: 11}
 IPAD_SIZE_11 = re.compile(r"\b(?:10\.9|11)\b(?!\s*(?:gb|tb))", re.IGNORECASE)
 
 # Accessory / spare-part nouns. Presence alone is NOT enough — see
@@ -644,27 +656,58 @@ class PriceTracker:
         return base + self._storage_suffix(t, "redmi_pad")
 
     def _mac_key(self, t: str) -> str:
-        m = re.search(r"macbook\s*(pro|air)?", t)
+        # "Neo" is the 2026 entry MacBook (A18 Pro chip).
+        m = re.search(r"macbook\s*(pro|air|neo)?", t)
         line = m.group(1) if (m and m.group(1)) else ""
         base = "macbook" + (f"_{line}" if line else "")
         size = MAC_SIZE_PATTERN.search(t)
         size_suffix = f"_{size.group(1)}" if size else ""
         return base + self._chip_suffix(t) + size_suffix + self._storage_suffix(t, "macbook")
 
+    @staticmethod
+    def _ipad_generation(t: str, line: str, years: dict[int, int]) -> Optional[int]:
+        """A generation stated in an iPad title: "6. Generation", "Air 6", "(2024)"."""
+        m = IPAD_GEN_RE.search(t)
+        if m:
+            return int(m.group(1))
+        # A digit straight after the line name, not a screen size ("Air 11").
+        m = re.search(rf"ipad\s*{line}\s*\(?([1-9])(?!\d|[.,]\d)", t) if line else None
+        if m:
+            return int(m.group(1))
+        # A year only counts right after the name: elsewhere it can be when it was bought.
+        m = re.search(rf"ipad\s*{line}\s*\(?(20\d\d)\)?", t)
+        return years.get(int(m.group(1))) if m else None
+
     def _ipad_key(self, t: str) -> str:
         m = re.search(r"ipad\s*(pro|air|mini)?", t)
         line = m.group(1) if (m and m.group(1)) else ""
         extra = self._chip_suffix(t)
+        if line == "air" and not extra:
+            chip = IPAD_AIR_GEN_CHIP.get(self._ipad_generation(t, "air", IPAD_AIR_YEAR_GEN) or 0)
+            extra = f"_{chip}" if chip else ""
+        elif line == "pro" and not extra:
+            y = re.search(r"ipad\s*pro\s*\(?(20\d\d)\)?", t)
+            chip = IPAD_PRO_YEAR_CHIP.get(int(y.group(1))) if y else None
+            extra = f"_{chip}" if chip else ""
         if line in ("pro", "air"):
             if IPAD_SIZE_13.search(t):
                 extra += "_13"
             elif IPAD_SIZE_11.search(t):
                 extra += "_11"
-        elif not line:
+        elif line == "mini":
+            chip = re.search(r"\b(a1[57]|a20)\b", t)
+            gen = IPAD_MINI_CHIP_GEN[chip.group(1)] if chip else self._ipad_generation(t, "mini", IPAD_MINI_YEAR_GEN)
+            if gen:
+                extra += f"_gen{gen}"
+        else:
             # Bare iPad: the generation number is the price differentiator.
-            gm = re.search(r"ipad\s*(\d{1,2})", t)
-            if gm:
-                extra += f"_gen{gm.group(1)}"
+            chip = re.search(r"\b(a1[346])\b", t)
+            gm = re.search(r"ipad\s*(\d{1,2})(?!\d)", t)
+            gen = (IPAD_CHIP_GEN[chip.group(1)] if chip
+                   else int(gm.group(1)) if gm and int(gm.group(1)) < 20
+                   else self._ipad_generation(t, "", IPAD_YEAR_GEN))
+            if gen:
+                extra += f"_gen{gen}"
         base = "ipad" + (f"_{line}" if line else "")
         return base + extra + self._storage_suffix(t, "ipad")
 
