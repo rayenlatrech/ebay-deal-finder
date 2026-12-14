@@ -146,6 +146,17 @@ CREATE TABLE alert_feedback (
 );
 ALTER TABLE alert_feedback ENABLE ROW LEVEL SECURITY;
 
+-- The bot pairs up screenshots sent together (rows are cleared after a day)
+CREATE TABLE bot_inbox (
+    message_id      BIGINT PRIMARY KEY,
+    media_group_id  TEXT NOT NULL,
+    file_id         TEXT NOT NULL,
+    caption         TEXT,
+    received_at     TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX idx_bot_inbox_group ON bot_inbox(media_group_id);
+ALTER TABLE bot_inbox ENABLE ROW LEVEL SECURITY;
+
 -- Indexes for performance
 CREATE INDEX idx_price_history_key ON price_history(product_key);
 CREATE INDEX idx_analyses_listing ON analyses(listing_id);

@@ -48,6 +48,24 @@ class TelegramNotifier:
         except requests.exceptions.RequestException as e:
             logger.warning("sendChatAction failed: %s", type(e).__name__)
 
+    def download_file(self, file_id: str) -> Optional[bytes]:
+        """A file the user sent, such as a screenshot, or None if it can't be fetched."""
+        try:
+            resp = self.session.get(
+                TELEGRAM_API.format(token=self.token, method="getFile"),
+                params={"file_id": file_id}, timeout=15,
+            )
+            path = (resp.json().get("result") or {}).get("file_path")
+            if not path:
+                return None
+            data = self.session.get(
+                f"https://api.telegram.org/file/bot{self.token}/{path}", timeout=30)
+            return data.content if data.status_code == 200 else None
+        except (requests.exceptions.RequestException, ValueError) as e:
+            # The URL carries the bot token: log only the error type.
+            logger.warning("Telegram file download failed: %s", type(e).__name__)
+            return None
+
     def answer_callback(self, callback_id: str, text: str) -> None:
         """Clear a pressed button's spinner and show a short note (best effort)."""
         try:

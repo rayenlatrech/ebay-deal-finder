@@ -562,6 +562,34 @@ class Database:
             logger.error("Failed to load feedback: %s", e)
             return {}
 
+    # ── Bot: screenshots waiting for the rest of their album ──────────
+
+    def save_inbox(self, row: dict[str, Any]) -> bool:
+        """Store one screenshot of an album; also clears out a day's old ones."""
+        try:
+            self.client.table("bot_inbox").upsert(row, on_conflict="message_id").execute()
+        except Exception as e:
+            logger.error("Failed to store a screenshot: %s", e)
+            return False
+        cutoff = datetime.now(timezone.utc).timestamp() - 86400
+        self.delete_rows_older_than(
+            "bot_inbox", "received_at", datetime.fromtimestamp(cutoff, timezone.utc).isoformat())
+        return True
+
+    def get_inbox_group(self, media_group_id: str) -> list[dict]:
+        """Every stored screenshot of one album."""
+        try:
+            resp = (
+                self.client.table("bot_inbox")
+                .select("message_id, file_id, caption")
+                .eq("media_group_id", media_group_id)
+                .execute()
+            )
+            return resp.data or []
+        except Exception as e:
+            logger.error("Failed to load an album: %s", e)
+            return []
+
     def get_last_scan_time(self) -> Optional[datetime]:
         """When a scan last recorded a listing; None if it can't be read."""
         try:

@@ -36,6 +36,21 @@ def _status() -> str:
     return build_status(Database())
 
 
+def _screenshots(message: dict, notifier) -> str | None:
+    """Check a listing sent as screenshots; None if another album part answers."""
+    from src.db import Database
+    from src.screenshots import collect_album, screenshot_file_id, to_jpeg
+
+    rows = collect_album(Database(), message, screenshot_file_id(message))
+    if rows is None:
+        return None
+    images = [img for img in (to_jpeg(notifier.download_file(r["file_id"]) or b"") for r in rows) if img]
+    if not images:
+        return "Couldn't download those screenshots — try sending them again."
+    note = " ".join(r.get("caption") or "" for r in rows).strip()
+    return _make_checker().check_screenshots(images, note)
+
+
 def _process(update: dict) -> None:
     from src.deal_check import handle_update
     from src.feedback import handle_feedback
@@ -54,7 +69,8 @@ def _process(update: dict) -> None:
     message = update.get("message") or {}
     if str((message.get("chat") or {}).get("id", "")) == notifier.chat_id:
         notifier.send_chat_action("typing")
-    handle_update(update, _make_checker, notifier._send_message, notifier.chat_id, status=_status)
+    handle_update(update, _make_checker, notifier._send_message, notifier.chat_id, status=_status,
+                  screenshots=lambda message: _screenshots(message, notifier))
 
 
 class handler(BaseHTTPRequestHandler):

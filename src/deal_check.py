@@ -230,7 +230,9 @@ HELP_TEXT = (
     "• <code>iPhone 15 Pro 256GB usato 550€</code>\n"
     "• <code>S24 Ultra 512GB come nuovo 600</code>\n"
     "• <code>PS5 slim sigillata 380 euro</code>\n"
-    "• an eBay link — I'll also check the description and photos\n\n"
+    "• an eBay link — I'll also check the description and photos\n"
+    "• screenshots of a Subito, Marketplace or Vinted listing — send the photo/price one and the "
+    "description one together, as one album\n\n"
     "/status — is the scanner healthy?"
 )
 
@@ -278,8 +280,11 @@ def _baseline_line(b, days: int) -> str:
 
 def build_reply(request: DealRequest, product_key: str, band: str, view: MarketView,
                 category: Optional[dict], review: dict, days: int,
-                listing: Optional[dict] = None, photo_lines: Optional[list[str]] = None) -> str:
+                listing: Optional[dict] = None, photo_lines: Optional[list[str]] = None,
+                source: Optional[list[str]] = None) -> str:
     lines = [f"🔎 <b>{_esc(pretty_name(product_key))}</b> — {band}"]
+    if source:
+        lines += source + [""]
     if listing:
         lines.append(f"📱 {_esc(listing.get('title', '')[:90])}")
         from src.deal_scorer import listing_age
@@ -366,7 +371,7 @@ class DealChecker:
 
     def check(self, text: str) -> str:
         request = parse_request(text)
-        listing, photo_lines = None, None
+        listing = None
 
         if request.ebay_item_id:
             if not self.ebay:
@@ -382,15 +387,49 @@ class DealChecker:
             product_key, confidence = classify(listing.get("title", ""))
         else:
             product_key, confidence = classify(request.text)
+        return self._judge(request, product_key, confidence, listing=listing)
 
-        if request.band in ("refurb", "parts"):
-            return (f"That reads as <b>{request.band}</b>. I only price used and sealed units — "
-                    "refurbished and for-parts devices are a different market.")
-        if not product_key or confidence < PriceTracker.MIN_CONFIDENCE:
-            return ("I couldn't recognise the model. Name it like the listing would, e.g. "
+    def check_screenshots(self, images: list[bytes], note: str = "") -> str:
+        """A deal check from screenshots of a listing on any site."""
+        from src.screenshots import photo_lines, read_screenshots, request_from_reading, source_lines
+
+        if not getattr(self.ai, "gemini_keys", None):
+            return ("📸 Reading screenshots needs the photo AI, which has used up today's checks "
+                    "(it resets at 08:00 UTC). Type the deal instead, e.g. "
                     "<code>iPhone 15 Pro 256GB usato 550€</code>.")
+        reading = read_screenshots(self.ai, images, note)
+        if reading is None:
+            return "Couldn't read the screenshots right now (photo AI unavailable) — try again in a minute."
+        if reading.get("readable") is False:
+            return "That doesn't look like a listing. Send a screenshot showing the item, its title and price."
+
+        request = request_from_reading(reading)
+        source = source_lines(reading, len(images), _esc)
+        product_key, confidence = classify(request.text) if request.text else ("", 0.0)
+        review = {
+            "note": reading.get("note"),
+            "warning_signs": reading.get("red_flags") or [],
+            "check_before_buying": reading.get("check_before_buying") or [],
+        }
+        return self._judge(request, product_key, confidence, review=review,
+                           photo_lines=photo_lines(reading, _esc), source=source)
+
+    def _judge(self, request: DealRequest, product_key: str, confidence: float,
+               listing: Optional[dict] = None, review: Optional[dict] = None,
+               photo_lines: Optional[list[str]] = None, source: Optional[list[str]] = None) -> str:
+        """Price a recognised device against the market and write the reply."""
+        # When the request came from screenshots, show what was read with any
+        # refusal, so a misread is visible rather than a dead end.
+        read = "\n".join(source) + "\n\n" if source else ""
+        if request.band in ("refurb", "parts"):
+            return read + (f"That reads as <b>{request.band}</b>. I only price used and sealed units — "
+                           "refurbished and for-parts devices are a different market.")
+        if not product_key or confidence < PriceTracker.MIN_CONFIDENCE:
+            return read + ("I couldn't recognise the model. Name it like the listing would, e.g. "
+                           "<code>iPhone 15 Pro 256GB usato 550€</code>.")
         if product_key.endswith(("_part", "_multi")):
-            return "That looks like an accessory/part or several models at once — I can only price a single device."
+            return read + ("That looks like an accessory/part or several models at once — "
+                           "I can only price a single device.")
 
         window = MarketWindow.load(self.db, self.settings, self.home)
         if window is None:
@@ -422,11 +461,11 @@ class DealChecker:
                 max_photos=photos,
             )
             photo_lines = _photo_summary(image)
-        else:
+        elif review is None:
             review = ai_review(self.ai, request, product_key, request.band, market_text, window.days)
 
         return build_reply(request, product_key, request.band, view, category, review,
-                           window.days, listing=listing, photo_lines=photo_lines)
+                           window.days, listing=listing, photo_lines=photo_lines, source=source)
 
 
 def _photo_summary(image: dict) -> list[str]:
@@ -456,6 +495,7 @@ MAX_UPDATE_AGE_S = 300
 
 def handle_update(
     update: dict, checker_factory, send, allowed_chat_id: str, now: Optional[float] = None, status=None,
+    screenshots=None,
 ) -> bool:
     """Process one Telegram update. Returns True if a reply was sent.
 
@@ -469,6 +509,18 @@ def handle_update(
         return False
     if (now or time.time()) - float(message.get("date") or 0) > MAX_UPDATE_AGE_S:
         return False
+
+    from src.screenshots import screenshot_file_id
+
+    if screenshots and screenshot_file_id(message):
+        try:
+            reply = screenshots(message)
+        except Exception as e:  # never leave the user without an answer
+            logger.exception("Screenshot check failed: %s", type(e).__name__)
+            reply = "Something went wrong while reading those screenshots — try again in a minute."
+        # None: another part of the same album answers for this one.
+        return send(reply) if reply else False
+
     text = (message.get("text") or message.get("caption") or "").strip()
     if not text:
         return False
