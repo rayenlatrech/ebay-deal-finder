@@ -183,6 +183,13 @@ def run_pipeline() -> None:
     pending_no_delivery = state.get("no_delivery_digest", {})
     no_delivery_hours = settings["telegram"].get("no_delivery_digest_hours_utc") or []
     state.setdefault("last_no_delivery_digest_at", scan_started.isoformat())
+    # Daily lists of everything that meets a category's spec (gaming laptops).
+    pending_specs = state.get("spec_list", {})
+    spec_seen = prune_judged(state.get("spec_seen", {}), scan_started)
+    spec_hours = settings["telegram"].get("spec_list_hours_utc") or []
+    spec_categories = set(settings["scanning"].get("daily_spec_lists") or [])
+    alert_ranges = settings["scanning"].get("alert_price_ranges") or {}
+    state.setdefault("last_spec_list_at", scan_started.isoformat())
     state.setdefault("last_digest_at", scan_started.isoformat())
     use_window_mode = (settings.get("baseline", {}) or {}).get("mode", "legacy") == "window"
     full_scan = not use_window_mode or full_scan_due(
@@ -435,6 +442,28 @@ def run_pipeline() -> None:
             if any(p.search(product_key) for p in excluded_patterns):
                 stats["skipped"] += 1
                 continue
+
+            # Some categories are searched wider than they alert, so their
+            # market prices see dearer listings too.
+            listing_total = float(listing.get("total_price") or listing.get("price") or 0)
+            price_range = alert_ranges.get(listing.get("category", ""))
+            if price_range and not (price_range[0] <= listing_total <= price_range[1]):
+                stats["skipped"] += 1
+                continue
+
+            # Everything that meets the spec goes in the day's list once,
+            # deal or not; a deal alert takes it back out (Step 7).
+            if (listing.get("category") in spec_categories and not listing.get("is_auction")
+                    and listing["item_id"] not in spec_seen):
+                spec_market = window.judge(product_key, band) if use_window else None
+                pending_specs[listing["item_id"]] = {
+                    "listing": {k: listing.get(k) for k in
+                                ("item_id", "title", "total_price", "item_url", "marketplace")},
+                    "market": spec_market.value if spec_market else None,
+                    "market_n": spec_market.n if spec_market else 0,
+                    "product_key": product_key,
+                }
+                spec_seen[listing["item_id"]] = {"price": listing_total, "at": now_utc.isoformat()}
 
             # Per-category focus knobs
             cat_cfg = category_config.get(listing.get("category", ""), {})
@@ -913,6 +942,9 @@ def run_pipeline() -> None:
                 # A full scan can re-score a deal already waiting for a digest.
                 was_queued = any([pending_digest.pop(listing["item_id"], None) is not None,
                                   pending_no_delivery.pop(listing["item_id"], None) is not None])
+                # A deal alert replaces its line in the daily spec list.
+                if deal_class in ("hot_deal", "good_deal"):
+                    pending_specs.pop(listing["item_id"], None)
                 alert_sent = True
                 ships = listing.get("ships_to_buyer")
 
@@ -1025,6 +1057,19 @@ def run_pipeline() -> None:
                 logger.warning("Digest failed to send — keeping it for the next scan")
 
         send_waiting(pending_digest, digest_hours, "last_digest_at")
+
+        if pending_specs and digest_due(state, scan_started, spec_hours, "last_spec_list_at"):
+            gone = [item_id for item_id, row in pending_specs.items()
+                    if ebay.item_is_active(item_id, marketplace=row["listing"].get("marketplace")) is False]
+            for item_id in gone:
+                del pending_specs[item_id]
+            if not pending_specs or telegram.send_spec_list(
+                    list(pending_specs.values()), "💻 <b>Today's gaming laptops</b> (€700–1,150, your specs)"):
+                logger.info("Spec list sent: %d listing(s), %d already gone", len(pending_specs), len(gone))
+                pending_specs.clear()
+                state["last_spec_list_at"] = scan_started.isoformat()
+            else:
+                logger.warning("Spec list failed to send — keeping it for the next scan")
         send_waiting(
             pending_no_delivery, no_delivery_hours, "last_no_delivery_digest_at",
             title="🚫 <b>Today's deals that don't deliver to Italy</b>",
@@ -1110,6 +1155,8 @@ def run_pipeline() -> None:
         state["judged"] = judged
         state["digest"] = pending_digest
         state["no_delivery_digest"] = pending_no_delivery
+        state["spec_list"] = pending_specs
+        state["spec_seen"] = spec_seen
         save_state(state)
 
         logger.info("═══ Scan Complete ═══")

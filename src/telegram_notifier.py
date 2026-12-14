@@ -585,6 +585,39 @@ class TelegramNotifier:
         ])
         return self._send_message("\n".join(lines), reply_markup={"inline_keyboard": keyboard} if keyboard else None)
 
+    # ── Daily spec list ──────────────────────────────────────────────
+
+    def send_spec_list(self, rows: list[dict[str, Any]], title: str, max_rows: int = 30) -> bool:
+        """Every listing that met a category's spec today, cheapest against market first."""
+        def ratio(row):
+            market = row.get("market")
+            return (row["listing"].get("total_price") or 0) / market if market else 9.0
+
+        rows = sorted(rows, key=ratio)
+        hidden = max(0, len(rows) - max_rows)
+        lines = [title, f"{len(rows)} listing{'s' if len(rows) != 1 else ''}"
+                 + (f", best {max_rows} shown" if hidden else "") + ":", ""]
+        keyboard = []
+        for i, row in enumerate(rows[:max_rows], 1):
+            listing = row["listing"]
+            price = float(listing.get("total_price") or 0)
+            name = str(listing.get("title") or "")[:60]
+            link = self._link(name, listing["item_url"]) if listing.get("item_url") else self._esc(name)
+            line = f"{i}. {self._flag(listing.get('marketplace', ''))} {link} — €{price:.0f}"
+            market = row.get("market")
+            if market:
+                diff = (market - price) / market * 100
+                where = f"{diff:.0f}% under" if diff >= 0 else f"{-diff:.0f}% over"
+                line += f" · {where} market (€{market:.0f}, {row.get('market_n', 0)} listings)"
+            else:
+                line += " · not enough listings to price it yet"
+            lines.append(line)
+            buttons = self._feedback_row(listing.get("item_id"), f"{i} ") if listing.get("item_id") else []
+            if buttons:
+                keyboard.append(buttons)
+        return self._send_message("\n".join(lines),
+                                  reply_markup={"inline_keyboard": keyboard} if keyboard else None)
+
     # ── Scan Report ──────────────────────────────────────────────────
 
     def send_scan_report(self, stats: dict[str, Any]) -> bool:

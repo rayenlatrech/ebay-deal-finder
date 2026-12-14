@@ -95,6 +95,17 @@ scanning:
     - '^macbook_air(?!_m[345](?:_|$))'                   # Air: M3 (2024), M4 (2025), M5 (2026)
     - '^macbook_pro(?!_m[45](?:_|$))'                    # Pro: M4 (late 2024), M5 (2025-26)
     - '^macbook(?!_(?:air|pro|neo)(?:_|$))'              # a MacBook of unknown line (Neo: 2026)
+    # Gaming laptops: RTX 4050/4060/5050/5060, a good CPU and 16 GB RAM or more,
+    # all stated in the title (see PriceTracker._laptop_cpu for "good").
+    - '^laptop_(?!rtx(?:40[56]0|50[56]0)_cpuok_ram(?:16|32)$)'
+
+  # Categories searched over a wider price range than they alert on, so their
+  # market prices also see dearer listings. [lowest, highest] total price.
+  alert_price_ranges:
+    Gaming laptops: [700, 1150]
+  # Categories whose every listing that passes the filters above goes into one
+  # list a day, deal or not (there are only a few a day).
+  daily_spec_lists: ["Gaming laptops"]
 
   # Title patterns that make a unit a bad buy in Italy regardless of price:
   # carrier-locked handsets, iCloud-locked devices, and non-EU market stock
@@ -149,6 +160,8 @@ telegram:
   # one list a day instead (18 UTC = 19:00 in Italy in winter). Auctions still
   # alert at once: they end within hours. Empty = treat them like any other deal.
   no_delivery_digest_hours_utc: [18]
+  # When the daily_spec_lists go out (UTC).
+  spec_list_hours_utc: [18]
   send_scan_report: true
   report_every_hours: 24
 

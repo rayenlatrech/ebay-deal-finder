@@ -373,3 +373,50 @@ def test_older_or_undated_are_left_out(key):
 def test_other_products_are_untouched():
     assert not _excluded("iphone_15_pro_256gb")
     assert not _excluded("galaxy_tab_s10_256gb")
+
+
+# ── Gaming laptops ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("title,expected_key", [
+    # Real titles from eBay.it / .de / .fr
+    ('Acer Nitro V 16 16" Ryzen 7 8845HS 16GB RTX 4060 Windows 11 Nero', "laptop_rtx4060_cpuok_ram16"),
+    ("ASUS ROG STRIX G17 – Ryzen 9 – RTX 4060 – 32 GB RAM – 1 TB SSD – 17,3” FHD", "laptop_rtx4060_cpuok_ram32"),
+    ('MSI Creator Z16 HX 16" Core i7-13700HX RTX 4060 32GB/2TB W11 Laptop (U) (W)', "laptop_rtx4060_cpuok_ram32"),
+    ('Laptop Asus TUF Gaming F15 15.6" Core i7-13620H RTX 4060 16GB/1TB Win11', "laptop_rtx4060_cpuok_ram16"),
+    ('MSI Katana 17 i7-13620H 32GB DDR5 1TB SSD RTX 4060 17,3" 144Hz Tastiera AZERTY', "laptop_rtx4060_cpuok_ram32"),
+    ("Dell G15 5530 Gaming Laptop // i7-13650HX, RTX 4060, 16 GB RAM, 1 TB SSD", "laptop_rtx4060_cpuok_ram16"),
+    ('MSI Thin A15 B7VF 15,6" Ryzen 7 7735HS 32GB RTX 4060 SSD 1TB Win 11', "laptop_rtx4060_cpuok_ram32"),
+    ("HP VICTUS 16 pollici 144Hz RTX4060 8GB GAMING Bang Olufsen 13 GEN i5 NVMe Win", "laptop_rtx4060_cpuok"),
+    ("Lenovo LOQ 15 Core 5 210H RTX 5050 16GB 512GB", "laptop_rtx5050_cpuok_ram16"),
+    ("ASUS TUF A16 Ryzen AI 7 350 RTX 5060 32GB 1TB", "laptop_rtx5060_cpuok_ram32"),
+    ("Lenovo Legion 5 Intel Core Ultra 7 155H RTX 4050 16GB", "laptop_rtx4050_cpuok_ram16"),
+    ("MSI GF63 i7-10750H RTX 4050 16GB", "laptop_rtx4050_cpuold_ram16"),         # 10th gen
+    ("ASUS TUF Ryzen 7 5800H RTX 4060 16GB", "laptop_rtx4060_cpuold_ram16"),     # Ryzen 5000
+    ("Acer Aspire i3-1315U 8GB RAM RTX 2050", "laptop_rtx2050_cpuold_ram8"),
+    ("MSI NVIDIA RTX 4060 Ti VENTUS 3X 16G OC 16GB PCI Express", "laptop_rtx4060ti_ram16"),
+    ("Lenovo Legion RTX 4060 notebook", "laptop_rtx4060"),
+])
+def test_gaming_laptop_keys(tracker, title, expected_key):
+    key, confidence = tracker.generate_product_key(title)
+    assert key == expected_key
+    assert confidence >= PriceTracker.MIN_CONFIDENCE
+
+
+@pytest.mark.parametrize("title", [
+    "CPU portatile GPU FAN per Gigabyte G6X (2024) G6X 9KG 9MG 2024 RTX4060 DC 5V 0.8A",
+    "PC Desktop Dell G5 5000 i7 RTX 4060",
+    "Gigabyte scheda video RTX 4060 Eagle",
+])
+def test_laptop_parts_and_desktops_are_not_laptops(tracker, title):
+    assert tracker.generate_product_key(title)[0] == ""
+
+
+@pytest.mark.parametrize("key,passes", [
+    ("laptop_rtx4060_cpuok_ram16", True), ("laptop_rtx5060_cpuok_ram32", True),
+    ("laptop_rtx4050_cpuok_ram16", True), ("laptop_rtx5050_cpuok_ram32", True),
+    ("laptop_rtx4070_cpuok_ram16", False), ("laptop_rtx3060_cpuok_ram16", False),
+    ("laptop_rtx4060ti_cpuok_ram16", False), ("laptop_rtx4060_cpuold_ram16", False),
+    ("laptop_rtx4060_cpuok_ram8", False), ("laptop_rtx4060_cpuok", False), ("laptop_rtx4060_ram16", False),
+])
+def test_only_wanted_laptops_pass(key, passes):
+    assert _excluded(key) is not passes

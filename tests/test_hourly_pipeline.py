@@ -42,6 +42,7 @@ class World:
         self.gemini_keys = ["key"]
         self.image_fails = False
         self.delivery = {}
+        self.spec_lists = []
         self.hot_send_fails = False
         self.summary_fails = False
         self.ended = set()
@@ -65,7 +66,8 @@ def world(monkeypatch, tmp_path):
             return lambda *a, **k: None
 
         def get_watchlist(self, only_enabled=True):
-            return [{"name": "iPhone", "query": "iphone", "category_id": "9355", "min_discount": 10}]
+            return [{"name": "iPhone", "query": "iphone", "category_id": "9355", "min_discount": 10},
+                    {"name": "Gaming laptops", "query": "rtx", "category_id": "175672", "min_discount": 15}]
 
         def get_reference_prices(self):
             return {}
@@ -163,6 +165,12 @@ def world(monkeypatch, tmp_path):
 
         def send_error_alert(self, msg):
             raise AssertionError(f"pipeline crashed: {msg}")
+
+        def send_spec_list(self, rows, title):
+            if w.summary_fails:
+                return False
+            w.spec_lists.append([r["listing"]["item_id"] for r in rows])
+            return True
 
         def send_daily_report(self, report, gaps=None, **extras):
             w.reports.append(report)
@@ -521,6 +529,54 @@ def test_delivered_price_lowers_the_score_of_a_listing_that_ships(world):
     queued = _queued()
     assert queued["paid"]["scores"]["discount_pct"] < queued["free"]["scores"]["discount_pct"]
     assert queued["paid"]["scores"]["ships_to_italy"] is True
+
+
+def _laptop(item_id, price, title="Lenovo LOQ 15 i7-13650HX RTX 4060 16GB 1TB"):
+    return _listing(item_id, price=price, title=title, category="Gaming laptops")
+
+
+def _laptop_world(world, monkeypatch, prices):
+    world.window_rows = [
+        {"id": f"m{i}", "product_key": "laptop_rtx4060_cpuok_ram16", "condition_band": "used",
+         "price": 1000.0, "marketplace": "EBAY_IT", "status": "active", "last_seen": "x"}
+        for i in range(20)
+    ]
+    world.listings = [_laptop(i, p) for i, p in prices.items()]
+
+
+def test_laptops_outside_the_alert_range_are_left_out(world, monkeypatch):
+    _laptop_world(world, monkeypatch, {"cheap": 650.0, "dear": 1200.0, "ok": 800.0})
+    run_pipeline()
+    assert world.calls["text"] == ["ok"]
+
+
+def test_every_laptop_meeting_the_spec_goes_in_the_daily_list_once(world, monkeypatch):
+    # 990 is only 1% under the €1,000 market: no alert, but it meets the spec.
+    _laptop_world(world, monkeypatch, {"deal": 750.0, "plain": 990.0})
+    run_pipeline()
+    assert ("deal" in world.sent or "deal" in _queued()) and "plain" not in world.sent
+    state = src.scan_state.load_state()
+    assert set(state["spec_list"]) == {"plain"}       # the deal alerted instead
+
+    state["last_spec_list_at"] = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    src.scan_state.save_state(state)
+    run_pipeline()
+    assert world.spec_lists == [["plain"]]
+    assert src.scan_state.load_state()["spec_list"] == {}
+
+    state = src.scan_state.load_state()
+    state["last_spec_list_at"] = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    src.scan_state.save_state(state)
+    run_pipeline()
+    assert world.spec_lists == [["plain"]]            # not listed twice
+
+
+def test_laptop_with_weak_specs_is_not_listed(world, monkeypatch):
+    _laptop_world(world, monkeypatch, {"old": 800.0})
+    world.listings = [_laptop("old", 800.0, title="MSI GF63 i7-10750H RTX 4060 16GB")]
+    run_pipeline()
+    assert src.scan_state.load_state().get("spec_list", {}) == {}
+    assert world.calls["text"] == []
 
 
 def test_full_scan_runs_again_after_four_hours(world):

@@ -99,6 +99,18 @@ categories:
     priority: 1.0
     min_discount: 15
 
+  # RTX 4050/4060/5050/5060 laptops. Searched up to €1,600 so their market
+  # prices see dearer listings, but they only alert from €700 to €1,150
+  # (settings.yaml → alert_price_ranges). eBay's search ignores "OR", so one
+  # broad "rtx" query is filtered by the title classifier instead.
+  - name: "Gaming laptops"
+    query: 'rtx -desktop -scheda -ventola -fan'
+    category_id: "175672"
+    min_price: 500
+    max_price: 1600
+    priority: 1.0
+    min_discount: 15
+
   - name: "Nintendo Switch"
     query: 'Nintendo Switch -game -gioco -controller -joycon -parts -broken'
     category_id: "139971"

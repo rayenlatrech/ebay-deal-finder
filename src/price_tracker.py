@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 # single regex can't robustly handle e.g. "iPhone Air", "MacBook 15 M4", or
 # "Switch 2" where the price-defining token sits anywhere in the title.
 FAMILY_ANCHORS = [
+    # A laptop's GPU is its price driver; it goes first so a "Galaxy Book" with
+    # an RTX GPU isn't read as a Galaxy phone.
+    ("laptop", re.compile(r"\brtx\s*-?\s*\d{4}\b", re.IGNORECASE)),
     ("iphone", re.compile(r"\biphone\b", re.IGNORECASE)),
     # Tablets must be anchored before their phone family, otherwise
     # "Galaxy Tab S9" matches the phone pattern and a €250 tablet lands in the
@@ -63,6 +66,31 @@ IPAD_MINI_YEAR_GEN = {2019: 5, 2021: 6, 2024: 7}
 IPAD_CHIP_GEN = {"a13": 9, "a14": 10, "a16": 11}
 IPAD_YEAR_GEN = {2021: 9, 2022: 10, 2025: 11}
 IPAD_SIZE_11 = re.compile(r"\b(?:10\.9|11)\b(?!\s*(?:gb|tb))", re.IGNORECASE)
+
+# Gaming laptops. Titles carry the specs; eBay's own spec fields are mostly
+# blank. Keys are laptop_rtx<gpu>_<cpu>_<ram>, priced by GPU and RAM: the CPU
+# part only says whether it passes, so price groups fill up faster.
+LAPTOP_GPU_RE = re.compile(r"\brtx\s*-?\s*(\d{4})(\s*(?:ti|super)\b)?", re.IGNORECASE)
+# Parts and desktops that mention a laptop GPU.
+LAPTOP_JUNK_RE = re.compile(
+    r"\b(?:ventol\w*|fan|lüfter|cooler|dissipatore|scheda\s*madre|motherboard|mainboard|"
+    r"scheda\s*video|grafikkarte|carte\s*graphique|graphics\s*card|desktop|tower|pc\s*fisso)\b",
+    re.IGNORECASE,
+)
+# Intel Core Ultra and Core 5/7 (2024+), Intel Core i-series, AMD Ryzen.
+LAPTOP_CPU_ULTRA_RE = re.compile(r"\bultra\s*([3579])\b", re.IGNORECASE)
+LAPTOP_CPU_CORE_N_RE = re.compile(r"\bcore\s*([3579])\s*\d{3}h", re.IGNORECASE)
+LAPTOP_CPU_INTEL_RE = re.compile(r"\bi([3579])(?:\s*-\s*|\s+)?(\d{4,5})?", re.IGNORECASE)
+LAPTOP_CPU_RYZEN_RE = re.compile(
+    r"\b(?:ryzen\s*(?:ai\s*)?|r)([3579])\b(?:[\s-]*(?:pro\s*)?(?:hx\s*)?(\d{3,4}))?", re.IGNORECASE)
+LAPTOP_GEN_RE = re.compile(r"\b(\d{1,2})\s*(?:th|ª|°|a|\.)?\s*(?:gen\w*|génération)", re.IGNORECASE)
+# RAM, not storage or the GPU's own memory (6-8 GB on these laptop GPUs, so a
+# bigger figure right after the GPU is the laptop's RAM).
+LAPTOP_RAM_EXPLICIT_RE = re.compile(r"\b(\d{1,2})\s*gb\s*(?:di\s*)?(?:ram|ddr\d?|memoria|arbeitsspeicher)",
+                                    re.IGNORECASE)
+LAPTOP_VRAM_RE = re.compile(
+    r"rtx\s*-?\s*\d{4}\s*(?:ti|super)?\s*\(?\s*[468]\s*gb\)?|\b\d{1,2}\s*gb\s*(?:gddr\w*|vram)", re.IGNORECASE)
+LAPTOP_RAM_SIZES = (8, 12, 16, 24, 32, 48, 64)
 
 # Accessory / spare-part nouns. Presence alone is NOT enough — see
 # _is_accessory_listing for the position/context logic that avoids nuking
@@ -458,6 +486,10 @@ class PriceTracker:
         is_part, recognized_variant = self._is_accessory_listing(
             t, fam_start, variant_suffix
         )
+        # Laptop titles list "Display", "Schermo" and the like as specs, and
+        # their parts are already screened out by _laptop_key.
+        if family == "laptop":
+            is_part = False
         # A title advertising several models can't be priced as one product.
         if self._is_multi_model(family, t):
             return final_key + "_multi", 0.3
@@ -560,6 +592,7 @@ class PriceTracker:
         if family == "switch":
             return self._switch_key(t)
         builders = {
+            "laptop": self._laptop_key,
             "iphone": self._iphone_key,
             "galaxy": self._galaxy_key,
             "galaxy_tab": self._galaxy_tab_key,
@@ -654,6 +687,60 @@ class PriceTracker:
         elif re.search(r"\bse\b", t):
             base += "_se"
         return base + self._storage_suffix(t, "redmi_pad")
+
+    @staticmethod
+    def _laptop_cpu(t: str) -> str:
+        """'cpuok' for a good gaming CPU, 'cpuold' for a weak or old one, '' if unstated.
+
+        Good: Intel Core i5/i7/i9 from the 12th generation, Core Ultra or Core
+        5/7/9, AMD Ryzen 5/7/9 from the 6000 series. A CPU named without its
+        generation passes: a laptop with an RTX 40/50 GPU has a recent one.
+        """
+        m = LAPTOP_CPU_ULTRA_RE.search(t) or LAPTOP_CPU_CORE_N_RE.search(t)
+        if m:
+            return "cpuold" if m.group(1) == "3" else "cpuok"
+        m = LAPTOP_CPU_INTEL_RE.search(t)
+        if m:
+            if m.group(1) == "3":
+                return "cpuold"
+            number = m.group(2) or ""
+            if len(number) == 5 or (len(number) == 4 and number.startswith("1")):
+                gen = int(number[:2])
+            elif len(number) == 4:
+                gen = int(number[0])
+            else:
+                g = LAPTOP_GEN_RE.search(t)
+                gen = int(g.group(1)) if g else None
+            return "cpuold" if gen is not None and gen < 12 else "cpuok"
+        m = LAPTOP_CPU_RYZEN_RE.search(t)
+        if m:
+            if m.group(1) == "3":
+                return "cpuold"
+            number = m.group(2) or ""
+            # Four digits: the series (5800H is a 5000). Three: Ryzen AI 300, new.
+            return "cpuold" if len(number) == 4 and int(number) < 6000 else "cpuok"
+        return ""
+
+    @staticmethod
+    def _laptop_ram(t: str) -> str:
+        """'ram16', 'ram32' (24 GB and up) or 'ram8' (under 16), '' if unstated."""
+        m = LAPTOP_RAM_EXPLICIT_RE.search(t)
+        sizes = [int(m.group(1))] if m else []
+        if not sizes:
+            rest = LAPTOP_VRAM_RE.sub(" ", t)
+            sizes = [int(n) for n in re.findall(r"\b(\d{1,2})\s*gb\b", rest) if int(n) in LAPTOP_RAM_SIZES]
+        if not sizes:
+            return ""
+        ram = max(sizes)
+        return "ram32" if ram >= 24 else "ram16" if ram >= 16 else "ram8"
+
+    def _laptop_key(self, t: str) -> str:
+        if LAPTOP_JUNK_RE.search(t):
+            return ""
+        m = LAPTOP_GPU_RE.search(t)
+        gpu = f"rtx{m.group(1)}" + ("ti" if m.group(2) else "")
+        parts = [gpu, self._laptop_cpu(t), self._laptop_ram(t)]
+        return "laptop_" + "_".join(p for p in parts if p)
 
     def _mac_key(self, t: str) -> str:
         # "Neo" is the 2026 entry MacBook (A18 Pro chip).
