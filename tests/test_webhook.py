@@ -55,3 +55,28 @@ def test_valid_secret_is_processed(server):
 def test_health_check(server):
     url, _ = server
     assert urllib.request.urlopen(url, timeout=5).status == 200
+
+
+def test_album_part_returns_at_once_and_calls_back_with_the_secret(monkeypatch):
+    import requests
+
+    spec = importlib.util.spec_from_file_location("telegram_webhook2", ROOT / "api" / "telegram.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "s3cret")
+    posts = []
+
+    def fake_post(url, json, headers, timeout):
+        posts.append((url, json, headers))
+        raise requests.exceptions.ReadTimeout()
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    module._host = "bot.example"
+    assert module._call_back_later({"group": "g", "message_id": 5})
+    url, body, headers = posts[0]
+    assert url == "https://bot.example/api/telegram"
+    assert body == {"_album": {"group": "g", "message_id": 5}}
+    assert headers["X-Telegram-Bot-Api-Secret-Token"] == "s3cret"
+
+    module._host = ""
+    assert not module._call_back_later({"group": "g", "message_id": 5})

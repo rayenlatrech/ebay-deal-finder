@@ -166,6 +166,29 @@ def market_view(window: MarketWindow, product_key: str, band: str, home: str, no
     )
 
 
+def base_tier_key(window: MarketWindow, product_key: str, band: str) -> str:
+    """For a model named without its storage, its smallest well-priced tier; else "".
+
+    "Galaxy S26" on its own has almost no listings, but its 256GB version has
+    dozens. Products that have no storage tiers keep their own key.
+    """
+    from src.baseline import model_key, storage_gb
+
+    if storage_gb(product_key) is not None:
+        return ""
+    own = window.prices.get(f"{product_key}#{band}")
+    if own and own.n >= window.min_listings:
+        return ""
+    tiers = []
+    for bucket, market in window.prices.items():
+        key, bucket_band = bucket.rsplit("#", 1)
+        tier = storage_gb(key)
+        if (bucket_band == band and tier is not None and model_key(key) == product_key
+                and market.n >= window.min_listings):
+            tiers.append((tier, key))
+    return min(tiers)[1] if tiers else ""
+
+
 # ── Verdict ──────────────────────────────────────────────────────────────
 
 @dataclass
@@ -434,6 +457,12 @@ class DealChecker:
         window = MarketWindow.load(self.db, self.settings, self.home)
         if window is None:
             return "Market data is unavailable right now — try again in a minute."
+        tier_key = base_tier_key(window, product_key, request.band)
+        if tier_key:
+            assumed = (f"💾 Storage not stated: priced as the {pretty_name(tier_key)[len(pretty_name(product_key)):].strip()} "
+                       f"model, the smallest with enough listings. Ask the seller.")
+            source = (source or []) + [assumed]
+            product_key = tier_key
         view = market_view(window, product_key, request.band, self.home)
         if listing:   # don't suggest the very listing being checked
             view.cheapest_live = [r for r in view.cheapest_live if r.get("id") != listing.get("item_id")]

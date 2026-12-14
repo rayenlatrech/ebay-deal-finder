@@ -5,11 +5,14 @@ the owner can screenshot a listing: usually one of the photo, title and price,
 and one of the description. Gemini reads both in a single request, and the
 result goes through the same market check as a typed deal.
 
-Two screenshots sent together arrive as two separate updates, so each one is
-stored first and the last of the group to arrive answers for all of them.
+Two screenshots sent together arrive as two separate updates, and Telegram only
+sends the second once the bot has answered the first. So each part is stored and
+answered at once with nothing, and a separate call made a few seconds later lets
+the last part of the group answer for all of them.
 """
 
 import logging
+import re
 import time
 from io import BytesIO
 from typing import Any, Callable, Optional
@@ -47,7 +50,7 @@ Return ONLY valid JSON:
   "device": "brand, model and storage in plain words, e.g. 'iPhone 15 Pro 256GB' or 'Galaxy S24 Ultra 512GB'; '' if unclear",
   "price_eur": number or null,
   "shipping_eur": number or null (only if a delivery price is shown),
-  "condition": "new | like_new | used | refurbished | for_parts | unknown",
+  "condition": "new (sealed, never opened) | like_new (opened or tested but as new) | used | refurbished | for_parts | unknown",
   "location": "town shown, or null",
   "description_summary": "one or two sentences in English",
   "battery_health_pct": number or null,
@@ -58,7 +61,28 @@ Return ONLY valid JSON:
   "note": "one or two sentences on the condition and the seller: is it worth pursuing? Don't judge the price: it is compared with the market separately, and your idea of prices is out of date",
   "readable": true or false (false if the screenshots don't show a listing)
 }}
-Respond in English. Never invent a price or model that isn't shown."""
+Every model named in the listing is real and on sale: never doubt that a model exists or has
+been released. Respond in English. Never invent a price or model that isn't shown."""
+
+# Gemini still doubts recent models despite being told today's date (it called a
+# Galaxy S26 "futuristic"), and such a doubt is always wrong: it's the listing's
+# own model. So those remarks are dropped.
+_EXISTENCE_DOUBT_RE = re.compile(
+    r"\b(?:not\s+(?:yet\s+)?(?:exist|been\s+released|released|real|available)|does(?:n'?t|\s+not)\s+exist|"
+    r"non-?existent|(?:has|have|is|was)(?:n'?t|\s+not)\s+(?:yet\s+)?(?:been\s+)?released|unreleased|futuristic|fictional|release\s+(?:date|timeline)s?|"
+    r"(?:may|might)\s+not\s+exist|placeholder)",
+    re.IGNORECASE,
+)
+
+
+def drop_existence_doubts(reading: dict) -> dict:
+    """The reading without any claim that the listed model doesn't exist yet."""
+    reading = dict(reading)
+    if _EXISTENCE_DOUBT_RE.search(str(reading.get("note") or "")):
+        reading["note"] = None
+    for key in ("red_flags", "check_before_buying"):
+        reading[key] = [x for x in reading.get(key) or [] if not _EXISTENCE_DOUBT_RE.search(str(x))]
+    return reading
 
 
 # ── Telegram messages ────────────────────────────────────────────────────
@@ -75,31 +99,44 @@ def screenshot_file_id(message: dict) -> Optional[str]:
     return None
 
 
-def collect_album(db, message: dict, file_id: str, wait_s: float = ALBUM_WAIT_S,
-                  sleep: Callable[[float], None] = time.sleep) -> Optional[list[dict]]:
-    """The screenshots this update should answer for, or None if another update will.
+def message_row(message: dict, file_id: str) -> dict:
+    return {"message_id": message["message_id"], "file_id": file_id,
+            "caption": (message.get("caption") or "").strip()}
 
-    A lone screenshot answers for itself. In an album, every part is stored,
-    and after a short wait the part with the highest message id answers for
-    the whole group. A part arriving after the group was already answered
-    answers again with everything, so nothing sent is ever left out.
+
+def store_album_part(db, message: dict, file_id: str) -> bool:
+    """Store one part of an album. False if it couldn't be stored."""
+    return db.save_inbox({**message_row(message, file_id), "media_group_id": str(message["media_group_id"])})
+
+
+def album_rows_if_last(db, group: str, message_id: int) -> Optional[list[dict]]:
+    """The album's screenshots in order if this part is its newest, else None.
+
+    A part arriving after the group was already answered is the newest again,
+    so it answers again with everything: nothing sent is ever left out.
     """
-    caption = (message.get("caption") or "").strip()
-    row = {"message_id": message["message_id"], "file_id": file_id, "caption": caption}
-    group = message.get("media_group_id")
-    if not group:
-        return [row]
-
-    if not db.save_inbox({**row, "media_group_id": str(group)}):
-        return [row]          # can't coordinate: answer for this one alone
-    sleep(wait_s)
     rows = db.get_inbox_group(str(group))
-    if not rows:
-        return [row]
-    if message["message_id"] != max(r["message_id"] for r in rows):
+    if not rows or message_id != max(r["message_id"] for r in rows):
         return None
     rows.sort(key=lambda r: r["message_id"])
     return rows[:MAX_SCREENSHOTS]
+
+
+def collect_album(db, message: dict, file_id: str, wait_s: float = ALBUM_WAIT_S,
+                  sleep: Callable[[float], None] = time.sleep) -> Optional[list[dict]]:
+    """Answer within this update: the screenshots to check, or None if another part will.
+
+    A lone screenshot answers for itself. This is also the fallback for an
+    album when the separate call can't be made: it waits here, which delays
+    Telegram's next part, so it may answer for fewer screenshots.
+    """
+    row = message_row(message, file_id)
+    if not message.get("media_group_id"):
+        return [row]
+    if not store_album_part(db, message, file_id):
+        return [row]          # can't coordinate: answer for this one alone
+    sleep(wait_s)
+    return album_rows_if_last(db, message["media_group_id"], message["message_id"]) or None
 
 
 # ── Reading the screenshots ──────────────────────────────────────────────
@@ -130,7 +167,8 @@ def read_screenshots(ai, images: list[bytes], note: str = "") -> Optional[dict]:
     response = ai._call_gemini(prompt, images)
     if not response:
         return None
-    return _parse_ai_json(response) or None
+    reading = _parse_ai_json(response)
+    return drop_existence_doubts(reading) if reading else None
 
 
 def _number(value: Any) -> Optional[float]:

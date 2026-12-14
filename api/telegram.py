@@ -36,19 +36,78 @@ def _status() -> str:
     return build_status(Database())
 
 
-def _screenshots(message: dict, notifier) -> str | None:
-    """Check a listing sent as screenshots; None if another album part answers."""
-    from src.db import Database
-    from src.screenshots import collect_album, screenshot_file_id, to_jpeg
+# The host this request came in on, for calling ourselves back (see _screenshots).
+_host = ""
 
-    rows = collect_album(Database(), message, screenshot_file_id(message))
-    if rows is None:
-        return None
+
+def _check_rows(rows: list[dict], notifier) -> str:
+    from src.screenshots import to_jpeg
+
     images = [img for img in (to_jpeg(notifier.download_file(r["file_id"]) or b"") for r in rows) if img]
     if not images:
         return "Couldn't download those screenshots — try sending them again."
     note = " ".join(r.get("caption") or "" for r in rows).strip()
     return _make_checker().check_screenshots(images, note)
+
+
+def _call_back_later(part: dict) -> bool:
+    """Ask this webhook to finish an album in a separate call. True if it was sent.
+
+    Telegram sends an album's next part only once this call answers, so the
+    waiting has to happen elsewhere. The request is sent without waiting for
+    its answer: the other call carries on by itself.
+    """
+    import requests
+
+    if not _host:
+        return False
+    try:
+        requests.post(
+            f"https://{_host}/api/telegram",
+            json={"_album": part},
+            headers={"X-Telegram-Bot-Api-Secret-Token": os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")},
+            timeout=(5, 1.5),
+        )
+    except requests.exceptions.ReadTimeout:
+        return True           # sent, and still running: the expected outcome
+    except requests.exceptions.RequestException as e:
+        logger.warning("Album call-back failed: %s", type(e).__name__)
+        return False
+    return True
+
+
+def _screenshots(message: dict, notifier) -> str | None:
+    """Check a listing sent as screenshots; None if it's answered elsewhere."""
+    from src.db import Database
+    from src.screenshots import collect_album, screenshot_file_id, store_album_part
+
+    db = Database()
+    file_id = screenshot_file_id(message)
+    if message.get("media_group_id") and store_album_part(db, message, file_id):
+        if _call_back_later({"group": str(message["media_group_id"]), "message_id": message["message_id"]}):
+            return None
+    rows = collect_album(db, message, file_id)
+    return _check_rows(rows, notifier) if rows else None
+
+
+def _finish_album(part: dict, notifier) -> None:
+    """The separate call: wait for the album's other parts, then the newest answers."""
+    import time
+
+    from src.db import Database
+    from src.screenshots import ALBUM_WAIT_S, album_rows_if_last
+
+    time.sleep(ALBUM_WAIT_S)
+    rows = album_rows_if_last(Database(), part["group"], part["message_id"])
+    if rows is None:
+        return
+    notifier.send_chat_action("typing")
+    try:
+        reply = _check_rows(rows, notifier)
+    except Exception as e:  # never leave the user without an answer
+        logger.exception("Album check failed: %s", type(e).__name__)
+        reply = "Something went wrong while reading those screenshots — try again in a minute."
+    notifier._send_message(reply)
 
 
 def _process(update: dict) -> None:
@@ -57,6 +116,9 @@ def _process(update: dict) -> None:
     from src.telegram_notifier import TelegramNotifier
 
     notifier = TelegramNotifier()
+    if update.get("_album"):
+        _finish_album(update["_album"], notifier)
+        return
     if update.get("callback_query"):
         def save(item_id: str, rating: str) -> bool:
             from src.db import Database
@@ -96,6 +158,8 @@ class handler(BaseHTTPRequestHandler):
         except ValueError:
             self._respond(200)
             return
+        global _host
+        _host = self.headers.get("Host", "")
         try:
             _process(update)
         except Exception as e:

@@ -229,3 +229,72 @@ def test_strangers_screenshots_are_ignored():
     update = {"message": {"chat": {"id": 99}, "date": 1000, **_photo(1)}}
     handle_update(update, None, lambda t: True, "42", now=1000, screenshots=called.append)
     assert called == []
+
+
+# ── Fixes from the first real album ────────────────────────────────────
+
+def test_album_parts_answer_only_when_newest():
+    from src.screenshots import album_rows_if_last, store_album_part
+
+    db = InboxDb()
+    assert store_album_part(db, _photo(3814, "g"), "a")
+    assert album_rows_if_last(db, "g", 3814) == [{"message_id": 3814, "file_id": "a", "caption": "",
+                                                  "media_group_id": "g"}]
+    assert store_album_part(db, _photo(3815, "g"), "b")
+    assert album_rows_if_last(db, "g", 3814) is None
+    assert [r["file_id"] for r in album_rows_if_last(db, "g", 3815)] == ["a", "b"]
+    assert album_rows_if_last(db, "missing", 1) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Proceed with extreme caution as this lists a futuristic or unreleased model name",
+    "Listing claims a phone model (Galaxy S26) that may not exist yet or be a scam, given current release timelines",
+    "The iPhone 17 does not exist",
+    "This model hasn't been released",
+])
+def test_doubts_that_the_model_exists_are_dropped(text):
+    from src.screenshots import drop_existence_doubts
+
+    reading = drop_existence_doubts({"note": text, "red_flags": [text, "Payment by bank transfer only"],
+                                     "check_before_buying": ["Check IMEI"]})
+    assert reading["note"] is None
+    assert reading["red_flags"] == ["Payment by bank transfer only"]
+    assert reading["check_before_buying"] == ["Check IMEI"]
+
+
+def test_real_warnings_survive():
+    from src.screenshots import drop_existence_doubts
+
+    flags = ["Box opened", "Seller won't meet in person", "Price far below market, possible scam"]
+    assert drop_existence_doubts({"note": "Fine.", "red_flags": flags})["red_flags"] == flags
+
+
+def _window(prices):
+    from types import SimpleNamespace
+
+    from src.baseline import MarketPrice
+    return SimpleNamespace(min_listings=8, prices={k: MarketPrice(v, n, n, 0) for k, (v, n) in prices.items()})
+
+
+def test_model_without_storage_is_priced_as_its_smallest_well_priced_tier():
+    from src.deal_check import base_tier_key
+
+    window = _window({
+        "galaxy_s26#new": (770, 1), "galaxy_s26_256gb#new": (746, 43), "galaxy_s26_512gb#new": (798, 11),
+        "galaxy_s26_128gb#new": (700, 2),                  # too few to price
+        "galaxy_s26_fe_128gb#new": (531, 42),              # a different model
+    })
+    assert base_tier_key(window, "galaxy_s26", "new") == "galaxy_s26_256gb"
+    assert base_tier_key(window, "galaxy_s26", "used") == ""
+    assert base_tier_key(window, "galaxy_s26_512gb", "new") == ""     # storage given
+    assert base_tier_key(_window({"ps5_slim#used": (380, 40)}), "ps5_slim", "used") == ""
+
+
+def test_reply_says_which_storage_it_assumed(checker, monkeypatch):
+    from src import deal_check
+
+    monkeypatch.setattr(deal_check, "base_tier_key", lambda window, key, band: "iphone_15_pro_256gb")
+    reading = {**READING, "device": "iPhone 15 Pro", "title": "iPhone 15 Pro"}
+    reply = checker(FakeAi(json.dumps(reading))).check_screenshots([b"a"])
+    assert "Storage not stated: priced as the 256GB model" in reply
+    assert "iPhone 15 Pro 256GB" in reply

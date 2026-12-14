@@ -350,6 +350,11 @@ Return ONLY valid JSON (no markdown, no explanation):
                     logger.info("Gemini per-minute limit, waiting %.1fs", wait)
                     time.sleep(wait)
                     continue
+                if "503" in lowered or "unavailable" in lowered or "overloaded" in lowered:
+                    # "High demand" passes within seconds and costs no quota.
+                    logger.info("Gemini busy (503), retrying")
+                    time.sleep(2)
+                    continue
                 logger.error("Gemini API error: %s", message[:300])
                 return None
 
